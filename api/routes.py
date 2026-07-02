@@ -14975,10 +14975,17 @@ def handle_post(handler, parsed) -> bool:
             is_auth_enabled,
         )
         from api.auth import _check_login_rate, _record_login_attempt, _clear_login_attempts
+        from api.auth import is_ip_blocked, register_login_failure
 
         if not is_auth_enabled():
             return j(handler, {"ok": True, "message": "Auth not enabled"})
         client_ip = handler.client_address[0]
+        if is_ip_blocked(client_ip):
+            return j(
+                handler,
+                {"error": "Your IP has been blocked due to suspicious activity"},
+                status=403,
+            )
         if not _check_login_rate(client_ip):
             return j(
                 handler,
@@ -14988,6 +14995,11 @@ def handle_post(handler, parsed) -> bool:
         password = body.get("password", "")
         if not verify_password(password):
             _record_login_attempt(client_ip)
+            if register_login_failure(client_ip):
+                logger.warning(
+                    "Login brute-force: IP %s auto-blacklisted after 2 failed attempts",
+                    client_ip,
+                )
             return bad(handler, "Invalid password", 401)
         _clear_login_attempts(client_ip)
         cookie_val = create_session()

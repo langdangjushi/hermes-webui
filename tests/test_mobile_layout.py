@@ -23,6 +23,7 @@ from html.parser import HTMLParser
 REPO = pathlib.Path(__file__).parent.parent
 HTML = (REPO / "static" / "index.html").read_text(encoding="utf-8")
 CSS  = (REPO / "static" / "style.css").read_text(encoding="utf-8")
+BOOT_JS = (REPO / "static" / "boot.js").read_text(encoding="utf-8")
 
 
 def _max_width_media_blocks(width_px):
@@ -1158,6 +1159,47 @@ def test_legacy_320px_composer_tightens_spacing_without_shrinking_targets():
         "narrow spacing override must not shrink the 44px send button"
     assert ".composer-mobile-config-btn{box-sizing:border-box;position:relative;display:inline-flex!important;width:44px;height:44px" in _composer_phone_media_block(), \
         "narrow spacing override must not shrink the 44px mobile config button"
+
+
+def test_mobile_chat_chrome_auto_hide_is_phone_only():
+    """Phone transcript scroll may reclaim titlebar/composer space; desktop stays stable."""
+    mobile_css = _composer_phone_media_block()
+    titlebar_hidden = _declarations(
+        _rule_body(mobile_css, ":root.mobile-chat-chrome-hidden .app-titlebar")
+    )
+    composer_hidden = _declarations(
+        _rule_body(mobile_css, ":root.mobile-chat-chrome-hidden .composer-wrap")
+    )
+
+    assert "function _initMobileChatChromeAutoHide()" in BOOT_JS
+    assert "matchMedia('(max-width: 640px)')" in BOOT_JS
+    assert "mobile-chat-chrome-hidden" in BOOT_JS
+    assert ".addEventListener('scroll'" in BOOT_JS
+    assert titlebar_hidden.get("display") == "none!important", \
+        "hidden mobile titlebar must release layout height"
+    assert composer_hidden.get("display") == "none!important", \
+        "hidden mobile composer must release layout height"
+
+
+def test_mobile_chat_chrome_flicker_guard_present():
+    """The auto-hide logic must guard against the streaming flicker feedback loop.
+
+    Two guards are required to break the hide→layout-shift→synthetic-scroll
+    →show cycle that causes screen flicker when streaming output is pinned
+    to the bottom of the transcript:
+
+    1. Skip programmatic scrolls (auto-scroll-to-bottom during streaming).
+    2. Debounce scroll events after a chrome toggle (layout-shift window).
+    """
+    # 1. Programmatic scroll guard
+    assert "_programmaticScroll" in BOOT_JS, \
+        "auto-hide must skip programmatic scrolls to avoid treating streaming auto-scroll as user gesture"
+
+    # 2. Layout-shift debounce
+    assert "_MOBILE_CHAT_CHROME_LAYOUT_SETTLE_MS" in BOOT_JS, \
+        "auto-hide must debounce scroll events after a chrome toggle to absorb synthetic layout-shift scrolls"
+    assert "_mobileChatChromeLayoutSettleUntil" in BOOT_JS, \
+        "auto-hide must track the layout-settle deadline"
 
 
 def test_mobile_composer_workspace_switch_does_not_leave_empty_icon_slot():

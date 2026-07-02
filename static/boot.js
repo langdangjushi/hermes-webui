@@ -149,6 +149,154 @@ function _isPhoneWidthViewport(){
   return window.matchMedia('(max-width: 640px)').matches;
 }
 
+function _isCompactViewport(){
+  // Covers phones, foldable unfolded inner display, and tablet portrait.
+  // Used by chat chrome auto-hide to reclaim titlebar/composer space on scroll.
+  return window.matchMedia('(max-width: 1024px)').matches;
+}
+const _MOBILE_CHAT_CHROME_SCROLL_DELTA=8;
+// After toggling chrome visibility, display:none/blocks changes the scroller
+// container height. The browser clamps scrollTop to the new valid range and
+// fires a synthetic scroll event in the opposite direction. Ignore scrolls
+// for this many ms after a toggle to break the hide→reflow→synthetic-scroll
+// →show→reflow feedback loop that causes flicker during streaming output.
+const _MOBILE_CHAT_CHROME_LAYOUT_SETTLE_MS=300;
+let _mobileChatChromeLastScrollTop=0;
+let _mobileChatChromeScrollRaf=0;
+let _mobileChatChromeLayoutSettleUntil=0;
+function _setMobileChatChromeHidden(hidden){
+  const root=document.documentElement;
+  const wasHidden=root.classList.contains('mobile-chat-chrome-hidden');
+  root.classList.toggle('mobile-chat-chrome-hidden', !!hidden);
+  // When the visible state actually changes, record a debounce window so the
+  // handler can ignore the synthetic scroll event produced by the layout shift.
+  if(wasHidden!==!!hidden){
+    _mobileChatChromeLayoutSettleUntil=performance.now()+_MOBILE_CHAT_CHROME_LAYOUT_SETTLE_MS;
+  }
+}
+
+function _mobileChatChromeBlurComposer(){
+  const composer=$('composerWrap');
+  if(composer&&composer.contains(document.activeElement)) document.activeElement.blur();
+}
+function _mobileChatChromeShouldStayVisible(scroller){
+  if(!_isCompactViewport()) return true;
+  if(document.querySelector('.sidebar')?.classList.contains('mobile-open')) return true;
+  if(document.querySelector('.rightpanel')?.classList.contains('mobile-open')) return true;
+  const terminal=$('composerTerminalPanel');
+  if(terminal&&!terminal.hidden) return true;
+  const nearTop=(scroller.scrollTop||0)<=8;
+  return nearTop;
+}
+
+function _syncMobileChatChromeForScroll(scroller){
+  if(!scroller) return;
+  const current=Math.max(0, scroller.scrollTop||0);
+  // Skip programmatic scrolls (streaming auto-scroll-to-bottom) so they are
+  // not misread as a downward user gesture that should hide the chrome.
+  if(typeof _programmaticScroll!=='undefined'&&_programmaticScroll){
+    _mobileChatChromeLastScrollTop=current;
+    return;
+  }
+  // Skip synthetic scroll events caused by our own hide/show toggle: the
+  // display change alters container height → browser clamps scrollTop → fires
+  // a scroll event in the opposite direction. Without this guard the handler
+  // flips state back immediately, producing a visible flicker loop.
+  if(performance.now()<_mobileChatChromeLayoutSettleUntil){
+    _mobileChatChromeLastScrollTop=current;
+    return;
+  }
+  if(_mobileChatChromeShouldStayVisible(scroller)){
+    _setMobileChatChromeHidden(false);
+    _mobileChatChromeLastScrollTop=current;
+    return;
+  }
+  const delta=current-_mobileChatChromeLastScrollTop;
+  // Position-based triggering instead of direction-based:
+  // - Scroll UP → hide chrome (reading content, reclaim space)
+  // - Scroll DOWN → only show chrome when near the bottom (ready to input)
+  // - Scrolling up/down in the middle → stays hidden (no flicker)
+  if(delta<-_MOBILE_CHAT_CHROME_SCROLL_DELTA){
+    _mobileChatChromeBlurComposer();
+    _setMobileChatChromeHidden(true);
+  }else if(delta>_MOBILE_CHAT_CHROME_SCROLL_DELTA){
+    const bottomDistance=scroller.scrollHeight-current-scroller.clientHeight;
+    if(bottomDistance<120) _setMobileChatChromeHidden(false);
+  }
+  _mobileChatChromeLastScrollTop=current;
+}
+
+function _initMobileChatChromeAutoHide(){
+  const scroller=$('messages');
+  if(!scroller) return;
+  _mobileChatChromeLastScrollTop=Math.max(0, scroller.scrollTop||0);
+  scroller.addEventListener('scroll',()=>{
+    if(_mobileChatChromeScrollRaf) return;
+    _mobileChatChromeScrollRaf=requestAnimationFrame(()=>{
+      _mobileChatChromeScrollRaf=0;
+      _syncMobileChatChromeForScroll(scroller);
+    });
+  },{passive:true});
+  window.addEventListener('resize',()=>{
+    if(!_isCompactViewport()) _setMobileChatChromeHidden(false);
+  },{passive:true});
+  document.addEventListener('focusin',()=>{
+    if($('composerWrap')?.contains(document.activeElement)) _setMobileChatChromeHidden(false);
+  },{passive:true});
+}
+
+// ── Fullscreen API toggle ─────────────────────────────────────────────────
+// Hides browser chrome (address bar, tab bar, navigation) on mobile browsers
+// where PWA installation is unavailable (e.g. self-signed certs on Android).
+function toggleFullscreen(){
+  const el=document.documentElement;
+  const isFs=document.fullscreenElement||document.webkitFullscreenElement;
+  if(isFs){
+    if(document.exitFullscreen) document.exitFullscreen();
+    else if(document.webkitExitFullscreen) document.webkitExitFullscreen();
+  }else{
+    const req=el.requestFullscreen||el.webkitRequestFullscreen;
+    if(req){
+      const p=req.call(el);
+      if(p&&p.catch) p.catch(()=>{});
+    }
+  }
+}
+function _syncFullscreenIcon(){
+  const btn=$('btnFullscreen');
+  if(!btn) return;
+  const isFs=document.fullscreenElement||document.webkitFullscreenElement;
+  const expand=btn.querySelector('.fs-icon-expand');
+  const exit=btn.querySelector('.fs-icon-exit');
+  if(expand) expand.style.display=isFs?'none':'';
+  if(exit) exit.style.display=isFs?'':'none';
+}
+document.addEventListener('fullscreenchange',_syncFullscreenIcon);
+document.addEventListener('webkitfullscreenchange',_syncFullscreenIcon);
+
+// Fullscreen scroll-bottom keeper: in fullscreen with interactive-widget=
+// resizes-content, keyboard dismiss changes the layout viewport height,
+// which fires a scroll event that the existing handler misreads as a user
+// scroll-up, unpinning auto-follow. When the viewport grows (keyboard
+// dismissing) and scroll was recently pinned, re-apply scrollToBottom.
+if(window.visualViewport){
+  let _fsLastVvh=0;
+  window.visualViewport.addEventListener('resize',()=>{
+    const isFs=document.fullscreenElement||document.webkitFullscreenElement;
+    if(!isFs){ _fsLastVvh=0; return; }
+    const vh=window.visualViewport.height;
+    // Viewport grew = keyboard dismissing. If scroll is pinned, the unpinned
+    // flag was likely set by the synthetic scroll from viewport change, not
+    // by user intent. Re-scroll to bottom to restore auto-follow.
+    if(_fsLastVvh>0 && vh>_fsLastVvh+20){
+      if(typeof _scrollPinned!=='undefined' && typeof scrollToBottom==='function'){
+        requestAnimationFrame(()=>{ if(_scrollPinned) scrollToBottom(); });
+      }
+    }
+    _fsLastVvh=vh;
+  });
+}
+
 // Mobile PWA viewport reflow guard. When the on-screen keyboard / browser
 // chrome shows or hides, visualViewport (or a plain resize on browsers without
 // it) changes height without a layout invalidation, leaving the phone layout
@@ -577,6 +725,7 @@ $('btnSend').onclick=()=>{
   send();
 };
 $('mainChat')?.addEventListener('pointerdown', closeMobileWorkspacePanelFromChat);
+_initMobileChatChromeAutoHide();
 $('btnAttach').onclick=e=>{if(e&&e.preventDefault)e.preventDefault();$('fileInput').value='';$('fileInput').click();};
 
 // ── Voice input (Web Speech API + MediaRecorder fallback) ───────────────────

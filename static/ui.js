@@ -9214,18 +9214,20 @@ function _assistantRoleHtml(tsTitle='', tpsText=''){
 }
 function _setAssistantTurnTps(turn, tpsText=''){
   if(!turn) return;
-  const role=turn.querySelector('.msg-role.assistant');
-  if(!role) return;
-  let chip=role.querySelector('.msg-tps-inline');
   const text=String(tpsText||'').trim();
-  if(!text){if(chip) chip.remove();return;}
-  if(!chip){
-    chip=document.createElement('span');
-    chip.className='msg-tps-inline';
-    chip.title='Tokens per second';
-    role.appendChild(chip);
+  // Update TPS in msg-role (original location, now hidden via CSS)
+  const role=turn.querySelector('.msg-role.assistant');
+  if(role){
+    let chip=role.querySelector('.msg-tps-inline');
+    if(!text){if(chip) chip.remove();}
+    else{
+      if(!chip){chip=document.createElement('span');chip.className='msg-tps-inline';chip.title='Tokens per second';role.appendChild(chip);}
+      chip.textContent=text;
+    }
   }
-  chip.textContent=text;
+  // Also update TPS in worklog summary (Processed line)
+  const wChip=turn.querySelector('.worklog-tps-inline');
+  if(wChip) wChip.textContent=text;
 }
 function _setLiveAssistantTps(value){
   _setAssistantTurnTps($('liveAssistantTurn'), isTpsDisplayEnabled()?_formatTurnTps(value):'');
@@ -11468,7 +11470,7 @@ function ensureActivityGroup(inner, opts){
     if(burstId) group.setAttribute('data-activity-burst-id',burstId);
     if(segmentSeq) group.setAttribute('data-live-segment-seq',segmentSeq);
     group.classList.toggle('open',!collapsed);
-    group.innerHTML=`<button type="button" class="tool-call-group-summary tool-worklog-summary activity-summary" aria-expanded="${collapsed?'false':'true'}" onclick="_toggleActivityGroup(this)"><span class="as-dot"></span><span class="tool-call-group-label tool-worklog-label as-text">Running</span><span class="tool-call-group-duration"></span><span class="tool-call-group-chevron as-caret">${li('chevron-right',12)}</span></button><div class="tool-call-group-body tool-worklog-body activity-body"><div class="worklog"><div class="tool-worklog-list"></div></div></div>`;
+    group.innerHTML=`<button type="button" class="tool-call-group-summary tool-worklog-summary activity-summary" aria-expanded="${collapsed?'false':'true'}" onclick="_toggleActivityGroup(this)"><span class="as-dot"></span><span class="tool-call-group-label tool-worklog-label as-text">Running</span><span class="worklog-name" style="position:absolute;left:50%;transform:translateX(-50%);font-weight:400;opacity:.5;font-size:11px;pointer-events:none;display:flex;align-items:center;gap:6px">${esc(typeof assistantDisplayName==='function'?assistantDisplayName():'Hermes')}<span class="worklog-tps-inline" style="font-weight:400;opacity:.8"></span></span><span class="tool-call-group-duration"></span><span class="tool-call-group-chevron as-caret">${li('chevron-right',12)}</span></button><div class="tool-call-group-body tool-worklog-body activity-body"><div class="worklog"><div class="tool-worklog-list"></div></div></div>`;
     const anchor=opts.anchor||null;
     if(anchor&&anchor.parentElement===inner){
       if(opts.beforeAnchor) inner.insertBefore(group, anchor);

@@ -265,6 +265,112 @@ def _clear_login_attempts(ip: str) -> None:
             _save_login_attempts(_login_attempts)
 
 
+# ── IP Blacklist ────────────────────────────────────────────────────────────
+# Auto-block IPs after BAN_THRESHOLD failed attempts, for BAN_DAYS.
+
+BAN_DAYS = 7
+BAN_THRESHOLD = 2
+
+_BLACKLIST_FILE = STATE_DIR / '.ip_blacklist.json'
+_blacklist_lock = threading.Lock()
+_LOCAL_IPS = ('127.0.0.1', '::1', 'localhost', '0:0:0:0:0:0:0:1')
+
+
+def _load_blacklist() -> dict[str, float]:
+    """Load blacklist, pruning expired entries."""
+    now = time.time()
+    if not _BLACKLIST_FILE.exists():
+        return {}
+    try:
+        data = json.loads(_BLACKLIST_FILE.read_text())
+        if not isinstance(data, dict):
+            return {}
+        return {ip: expiry for ip, expiry in data.items()
+                if isinstance(expiry, (int, float)) and expiry > now}
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def _save_blacklist(blacklist: dict[str, float]) -> None:
+    _BLACKLIST_FILE.parent.mkdir(parents=True, exist_ok=True)
+    import tempfile as _tf
+    fd, tmp = _tf.mkstemp(dir=_BLACKLIST_FILE.parent, suffix='.ip_blacklist.tmp')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(blacklist, f)
+        os.replace(tmp, _BLACKLIST_FILE)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def is_ip_blocked(ip: str) -> bool:
+    """Check if an IP is currently blacklisted."""
+    if not ip or ip in _LOCAL_IPS:
+        return False
+    now = time.time()
+    with _blacklist_lock:
+        bl = _load_blacklist()
+        expiry = bl.get(ip)
+        if expiry and expiry > now:
+            return True
+        if expiry and expiry <= now:
+            bl.pop(ip, None)
+            _save_blacklist(bl)
+        return False
+
+
+def register_login_failure(ip: str) -> bool:
+    """Increment strike counter for an IP. Returns True if this call triggered a block."""
+    if not ip or ip in _LOCAL_IPS:
+        return False
+    if is_ip_blocked(ip):
+        return False
+    now = time.time()
+    with _blacklist_lock:
+        bl = _load_blacklist()
+        strikes_file = STATE_DIR / '.ip_strikes.json'
+        strikes: dict[str, list[float]] = {}
+        if strikes_file.exists():
+            try:
+                d = json.loads(strikes_file.read_text())
+                if isinstance(d, dict):
+                    strikes = d
+            except (json.JSONDecodeError, OSError):
+                pass
+        bucket = strikes.get(ip, [])
+        bucket.append(now)
+        strikes[ip] = bucket
+        # Atomically persist
+        import tempfile as _tf
+        fd, tmp = _tf.mkstemp(dir=strikes_file.parent, suffix='.ip_strikes.tmp')
+        try:
+            with os.fdopen(fd, 'w') as f:
+                json.dump(strikes, f)
+            os.replace(tmp, strikes_file)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        if len(bucket) >= BAN_THRESHOLD:
+            bl[ip] = now + BAN_DAYS * 86400
+            _save_blacklist(bl)
+            # Clean up strikes
+            strikes.pop(ip, None)
+            try:
+                fd2, tmp2 = _tf.mkstemp(dir=strikes_file.parent, suffix='.ip_strikes.tmp')
+                with os.fdopen(fd2, 'w') as f:
+                    json.dump(strikes, f)
+                os.replace(tmp2, strikes_file)
+            except Exception:
+                pass
+            return True
+        return False
+
+
 def _load_key(filename: str) -> bytes:
     """Load a 32-byte key from STATE_DIR, generating and persisting one if missing."""
     key_file = STATE_DIR / filename
@@ -685,6 +791,19 @@ def parse_cookie(handler) -> str | None:
     return morsel.value if morsel else None
 
 
+def _send_forbidden(handler) -> None:
+    """Send a 403 Forbidden response."""
+    body = b'{"error":"IP blocked due to suspicious activity"}'
+    handler.send_response(403)
+    handler.send_header('Content-Type', 'application/json')
+    handler.send_header('Content-Length', str(len(body)))
+    handler.end_headers()
+    try:
+        handler.wfile.write(body)
+    except Exception:
+        pass
+
+
 def check_auth(handler, parsed) -> bool:
     """Check if request is authorized. Returns True if OK.
     If not authorized, sends 401 (API) or 302 redirect (page) and returns False."""
@@ -697,6 +816,14 @@ def check_auth(handler, parsed) -> bool:
     cookie_val = parse_cookie(handler)
     if cookie_val and verify_session(cookie_val):
         return True
+    # Blacklist check: block already-banned external IPs.
+    # Strikes are only counted at POST /api/auth/login (routes.py), not here —
+    # counting every unauthenticated request as a strike would false-positive-ban
+    # browsers that poll /api/sessions, /api/config, etc. before login.
+    client_ip = handler.client_address[0] if handler.client_address else ''
+    if client_ip not in _LOCAL_IPS and is_auth_enabled() and is_ip_blocked(client_ip):
+        _send_forbidden(handler)
+        return False
     # Not authorized
     if parsed.path.startswith('/api/'):
         body = b'{"error":"Authentication required"}'

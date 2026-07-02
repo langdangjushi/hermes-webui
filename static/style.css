@@ -1496,13 +1496,22 @@
     .app-titlebar-reload{display:none;align-items:center;justify-content:center;width:32px;height:32px;flex-shrink:0;background:none;border:none;color:var(--muted);border-radius:8px;cursor:pointer;padding:0;-webkit-tap-highlight-color:transparent;transition:background-color .15s,color .15s;}
     .app-titlebar-new-chat:hover,
     .app-titlebar-reload:hover{background:var(--hover-bg);color:var(--text);}
+    /* Fullscreen toggle — only on compact (mobile/tablet/foldable) viewports */
+    .app-titlebar-fullscreen{display:none;align-items:center;justify-content:center;width:32px;height:32px;flex-shrink:0;background:none;border:none;color:var(--muted);border-radius:8px;cursor:pointer;padding:0;-webkit-tap-highlight-color:transparent;transition:background-color .15s,color .15s;-webkit-app-region:no-drag;}
+    .app-titlebar-fullscreen:hover{background:var(--hover-bg);color:var(--text);}
+    @media (max-width:1024px){ .app-titlebar-fullscreen{display:inline-flex;} }
     @media (display-mode: standalone), (display-mode: fullscreen){
       :root{--app-titlebar-safe-top:env(safe-area-inset-top,0px);}
       .app-titlebar-reload{display:inline-flex;}
     }
+    /* Fullscreen API (not PWA): no status bar, so safe-area top padding is 0.
+       Content extends to the very top edge (immersive fullscreen). */
+    :fullscreen,:-webkit-full-screen{--app-titlebar-safe-top:0px;}
   }
   html{background:var(--sidebar);}
   body{background:var(--bg);color:var(--text);height:100vh;height:100dvh;overflow:hidden;display:flex;flex-direction:column;}
+  /* Hide assistant role label ("Hermes" name + icon) — saves a line per turn */
+  .msg-role.assistant{display:none!important;}
   .layout{display:flex;width:100%;flex:1 1 auto;min-height:0;}
   .app-titlebar{display:flex;align-items:center;justify-content:center;height:38px;flex-shrink:0;background:var(--sidebar);border-bottom:1px solid var(--border);padding:0 12px;padding-top:var(--app-titlebar-safe-top);padding-left:max(12px,env(safe-area-inset-left,0));padding-right:max(12px,env(safe-area-inset-right,0));box-sizing:content-box;font-size:12px;color:var(--muted);user-select:none;-webkit-app-region:drag;position:relative;z-index:20;}
   .app-titlebar-left{display:flex;align-items:center;gap:4px;}
@@ -2983,13 +2992,15 @@
     .sidebar.mobile-open{transform:translateX(0);}
     .sidebar .resize-handle{display:none;}
     /* Hamburger button (in app titlebar on mobile) */
-    .app-titlebar{height:52px;justify-content:space-between;}
+    .app-titlebar{height:30px;justify-content:space-between;}
     .app-titlebar-hamburger,.app-titlebar-spacer{display:flex;}
     .app-titlebar-new-chat,.app-titlebar-reload{display:inline-flex;width:44px;height:44px;}
+    .app-titlebar-fullscreen{display:inline-flex!important;}
     .app-titlebar-inner{flex:1 1 auto;}
     .app-titlebar-title{max-width:72vw;}
     .app-titlebar-sub{font-size:9px;padding:1px 5px;}
     .app-titlebar-title.long-pressing{opacity:.6;transition:opacity .1s;}
+    :root.mobile-chat-chrome-hidden .app-titlebar{display:none!important;}
     .system-health-panel.insights-card{gap:10px;padding:12px;}
     .system-health-head{align-items:flex-start;}
     .system-health-metrics{grid-template-columns:1fr;gap:8px;}
@@ -3036,9 +3047,19 @@
        intent) WITHOUT coercing overflow-y or creating a scroll container, so
        min-height:auto stays min-content and the inner grows normally. */
     .messages-inner{padding:12px 10px 20px;max-width:100%;overflow-x:clip;word-break:break-word;min-width:0;padding-left:max(10px,env(safe-area-inset-left,0));padding-right:max(10px,env(safe-area-inset-right,0));}
+    /* Compact spacing: eliminate gaps between messages and between
+       thinking-card (processed) and the assistant's main content. */
+    .msg-row{padding:0!important;}                          /* was 12px (5712) */
+    .msg-role{margin-bottom:2px!important;}                 /* was 8px (2260) */
+    .msg-body>p:first-child{margin-top:0!important;}        /* was ~16px (browser default) */
+    .thinking-card{margin:0!important;}                     /* was 3px (6020) */
+    .agent-activity-thinking{margin:0!important;}           /* was 2px (5763) */
+    .activity,.tool-worklog-group,.live-worklog{margin:0!important;} /* was 4px/14px (3565) */
+    .assistant-turn-blocks .msg-body{padding-top:0!important;} /* was 8px (5723) */
     .msg-body{padding-left:0;max-width:100%;}
     .msg-role{font-size:12px;}
     .composer-wrap{padding:8px 10px 12px!important;padding-left:max(10px,env(safe-area-inset-left,0))!important;padding-right:max(10px,env(safe-area-inset-right,0))!important;}
+    :root.mobile-chat-chrome-hidden .composer-wrap{display:none!important;}
     .composer-box{border-radius:12px;}
     .composer-box textarea{min-height:40px;}
     .composer-footer{padding:6px 8px 8px!important;gap:6px;flex-wrap:nowrap;align-items:center;}
@@ -3130,6 +3151,24 @@
     .empty-state p{font-size:13px;}
     .suggestion-grid{max-width:100%!important;}
     .suggestion{font-size:12px;padding:10px 12px;}
+  }
+
+  /* Foldable unfolded / tablet portrait (641-1024px): extend chat chrome
+     auto-hide beyond phone widths so scroll-reclaim works on inner displays.
+     Compact spacing mirrors the phone (640px) rules. */
+  @media (max-width:1024px){
+    .msg-row{padding:0!important;}
+    .msg-role{margin-bottom:2px!important;}
+    .msg-body>p:first-child{margin-top:0!important;}
+    .thinking-card{margin:0!important;}
+    .agent-activity-thinking{margin:0!important;}
+    .activity,.tool-worklog-group,.live-worklog{margin:0!important;}
+    .assistant-turn-blocks .msg-body{padding-top:0!important;}
+    /* Widen gap between copy and toggle icons on touch devices */
+    .thinking-card-btn-row{gap:24px!important;}
+    /* ↑ mirrors phone (640px) compact spacing rules above */
+    :root.mobile-chat-chrome-hidden .app-titlebar{display:none!important;}
+    :root.mobile-chat-chrome-hidden .composer-wrap{display:none!important;}
   }
 
   @media (hover:none) and (pointer:coarse){
@@ -5728,7 +5767,7 @@ main.main > #mainPlugin{display:none;}
 .assistant-segment-anchor { display: none; }
 
 /* ── Classic conversation layout: user right, half-width; assistant left ── */
-.msg-row[data-role="user"] { align-self: flex-end; max-width: 60%; }
+.msg-row[data-role="user"] { align-self: flex-end; max-width: 60%; width: fit-content; margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; }
 @media (max-width: 900px) { .msg-row[data-role="user"] { max-width: 78%; } }
 @media (max-width: 600px) { .msg-row[data-role="user"] { max-width: 90%; } }
 /* Hide the entire "empty tool-anchor" assistant row (content='' with
@@ -5786,6 +5825,7 @@ main.main > #mainPlugin{display:none;}
   margin-left: 0;
   padding-left: 14px;
   max-width: none;
+  width: fit-content;
   color: var(--user-bubble-text);
   overflow-wrap: anywhere;
 }
